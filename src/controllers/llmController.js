@@ -247,7 +247,7 @@ export const askQuestion = async (req, res) => {
                 }
             }
 
-            // Generate an answer through Gemini
+            // Generate an answer through Groq
             let answer = await generateAnswerWithRetry(question);
             // Check whether lock renewal failed
             if (lockRenewal?.isLockLost()) {
@@ -365,7 +365,13 @@ export const removeCache = async (req, res) => {
     try {
         const { key } = req.params;
 
-        if (!key || !key.startsWith("cache:")) {
+        if (
+            typeof key !== "string" ||
+            !(
+                key.startsWith("cache:") ||
+                key.startsWith("mpnet:cache:")
+            )
+        ) {
             return res.status(400).json({
                 success: false,
                 message: "Valid cache key is required"

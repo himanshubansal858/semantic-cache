@@ -1,59 +1,109 @@
 
 import { preValidateMatch } from "./preValidateMatch.js";
 
+const MPNet_MIN_SIMILARITY = 0.65;
+const LEGACY_MIN_SIMILARITY = 0.90;
+const HIGH_SIMILARITY = 0.90;
+const VALIDATION_BUDGET_MS = 2000;
+
+const normalizeQuestion = (question) =>
+    question.trim().toLowerCase().replace(/\s+/g, " ");
+
 export const selectVerifiedCandidate = async (
     incomingQuestion,
     candidates,
     semanticValidator = null,
-    threshold = process.env.EMBEDDING_PROVIDER === "local" ? 0.75 : 0.90
+    threshold = process.env.EMBEDDING_PROVIDER === "local"
+        ? MPNet_MIN_SIMILARITY
+        : LEGACY_MIN_SIMILARITY
 ) => {
-    if (typeof incomingQuestion !== "string") {
-        throw new TypeError("Incoming question must be a string");
+    if (
+        typeof incomingQuestion !== "string" ||
+        !incomingQuestion.trim()
+    ) {
+        throw new TypeError("Incoming question must be a non-empty string");
     }
 
     if (!Array.isArray(candidates)) {
         throw new TypeError("Candidates must be an array");
     }
-    const VALIDATION_BUDGET_MS = 2000;
+
     const deadline = performance.now() + VALIDATION_BUDGET_MS;
+
+    // First check exact normalized matches.
+    // These do not require a Groq validation call.
+    const exactMatch = candidates.find(
+        (candidate) =>
+            candidate &&
+            typeof candidate.question === "string" &&
+            typeof candidate.answer === "string" &&
+            Number.isFinite(candidate.similarity) &&
+            normalizeQuestion(candidate.question) ===
+                normalizeQuestion(incomingQuestion)
+    );
+
+    if (exactMatch) {
+        return {
+            ...exactMatch,
+            cacheHit: true,
+            validationTier: "EXACT",
+            validationReason: "Exact normalized question match"
+        };
+    }
+
     for (const candidate of candidates) {
         if (
             !candidate ||
             typeof candidate.question !== "string" ||
+            typeof candidate.answer !== "string" ||
             !Number.isFinite(candidate.similarity) ||
             candidate.similarity < threshold
         ) {
             continue;
         }
 
+        const isHighSimilarity =
+            candidate.similarity >= HIGH_SIMILARITY;
+
+        const validationTier = isHighSimilarity
+            ? "HIGH_SIMILARITY"
+            : "SEMANTIC_VALIDATION";
+
+        // Check known technical conflicts and deterministic equivalence.
         const decision = preValidateMatch(
             candidate.question,
             incomingQuestion
         );
 
-        if (decision.status === "ACCEPT") {
-            return {
-                cacheHit: true,
-                ...candidate,
-                validationReason: decision.reason
-            };
-        }
-
         if (decision.status === "REJECT") {
             continue;
         }
 
-        // UNKNOWN is not automatically a cache hit.
+        // Direct hit only when local rules prove equivalence.
+        // High cosine similarity alone is NOT sufficient.
+        if (decision.status === "ACCEPT") {
+            return {
+                ...candidate,
+                cacheHit: true,
+                validationTier,
+                validationReason: decision.reason
+            };
+        }
+
+        // UNKNOWN requires answer-aware validation.
         if (typeof semanticValidator !== "function") {
             continue;
         }
+
         const remainingMs = deadline - performance.now();
 
         if (remainingMs <= 0) {
             break;
         }
-        try {
 
+        let timer;
+
+        try {
             const validationPromise = Promise.resolve().then(() =>
                 semanticValidator(
                     candidate.question,
@@ -63,40 +113,38 @@ export const selectVerifiedCandidate = async (
                 )
             );
 
-            let timer;
-
             const timeoutPromise = new Promise((_, reject) => {
-                timer = setTimeout(() => {
-                    reject(new Error("Validation deadline exceeded"));
-                }, remainingMs);
+                timer = setTimeout(
+                    () => reject(
+                        new Error("Validation deadline exceeded")
+                    ),
+                    remainingMs
+                );
             });
 
-            let result;
-
-            try {
-                result = await Promise.race([
-                    validationPromise,
-                    timeoutPromise
-                ]);
-            } finally {
-                clearTimeout(timer);
-            }
-
+            const result = await Promise.race([
+                validationPromise,
+                timeoutPromise
+            ]);
 
             if (result?.valid === true) {
                 return {
-                    cacheHit: true,
                     ...candidate,
+                    cacheHit: true,
+                    validationTier,
                     validationReason:
-                        result.reason ?? "Semantic validator accepted"
+                        result.reason ??
+                        "Answer-aware validator accepted"
                 };
             }
         } catch (error) {
-            // Fail closed: do not reuse an unverified cached answer.
+            // Fail closed: never reuse an unverified answer.
             console.warn(
                 "Semantic validation failed:",
                 error.message
             );
+        } finally {
+            clearTimeout(timer);
         }
     }
 

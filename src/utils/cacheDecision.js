@@ -1,6 +1,6 @@
 
 export const SIMILARITY_THRESHOLD =
-    process.env.EMBEDDING_PROVIDER === "local" ? 0.75 : 0.90;
+    process.env.EMBEDDING_PROVIDER === "local" ? 0.65 : 0.90;
 
 export const evaluateCacheMatch = (match) => {
     if (!match) {

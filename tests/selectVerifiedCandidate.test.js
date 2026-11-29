@@ -233,3 +233,192 @@ test("Stops waiting when validator exceeds total deadline", async () => {
         `Selector exceeded deadline: ${elapsed.toFixed(0)} ms`
     );
 });
+
+
+test("MPNet accepts a valid paraphrase at 0.65 threshold", async () => {
+    const candidates = [{
+        question: "What is dynamic programming in computer science?",
+        answer: "Dynamic programming solves problems using overlapping subproblems.",
+        similarity: 0.667416
+    }];
+
+    let validatorCalled = false;
+
+    const validator = async () => {
+        validatorCalled = true;
+
+        return {
+            valid: true,
+            reason: "Cached answer is suitable"
+        };
+    };
+
+    const result = await selectVerifiedCandidate(
+        "Explain the concept of dynamic programming.",
+        candidates,
+        validator,
+        0.65
+    );
+
+    assert.equal(result.cacheHit, true);
+    assert.equal(validatorCalled, true);
+    assert.equal(result.similarity, 0.667416);
+});
+
+
+test("MPNet rejects valid candidates below the threshold", async () => {
+    const candidates = [{
+        question: "What is dynamic programming in computer science?",
+        answer: "Dynamic programming explanation.",
+        similarity: 0.667416
+    }];
+
+    let validatorCalls = 0;
+
+    const validator = async () => {
+        validatorCalls++;
+        return { valid: true };
+    };
+
+    const result = await selectVerifiedCandidate(
+        "Explain the concept of dynamic programming.",
+        candidates,
+        validator,
+        0.75
+    );
+
+    assert.equal(result.cacheHit, false);
+    assert.equal(validatorCalls, 0);
+});
+
+
+test("MPNet rejects incorrect answers despite high similarity", async () => {
+    const candidates = [{
+        question: "What is a binary tree?",
+        answer: "A binary tree is a tree where each node has at most two children.",
+        similarity: 0.8536
+    }];
+
+    const validator = async () => ({
+        valid: false,
+        reason: "Binary tree answer does not explain BST ordering"
+    });
+
+    const result = await selectVerifiedCandidate(
+        "What is a binary search tree?",
+        candidates,
+        validator,
+        0.65
+    );
+
+    assert.equal(result.cacheHit, false);
+});
+
+
+test("MPNet fails closed when semantic validation is unavailable", async () => {
+    const candidates = [{
+        question: "What is dynamic programming?",
+        answer: "Dynamic programming explanation.",
+        similarity: 0.667416
+    }];
+
+    const result = await selectVerifiedCandidate(
+        "Explain the concept of dynamic programming.",
+        candidates,
+        null,
+        0.65
+    );
+
+    assert.equal(result.cacheHit, false);
+});
+
+test("Exact normalized question skips Groq validation", async () => {
+    let calls = 0;
+
+    const validator = async () => {
+        calls++;
+        return { valid: true };
+    };
+
+    const result = await selectVerifiedCandidate(
+        "what is redis?",
+        [{
+            question: " WHAT IS REDIS? ",
+            answer: "Redis is an in-memory data store.",
+            similarity: 1
+        }],
+        validator,
+        0.65
+    );
+
+    assert.equal(result.cacheHit, true);
+    assert.equal(result.validationTier, "EXACT");
+    assert.equal(calls, 0);
+});
+
+test("High similarity alone cannot bypass validation", async () => {
+    let calls = 0;
+
+    const result = await selectVerifiedCandidate(
+        "Explain the purposes of database indexing.",
+        [{
+            question: "Explain database indexing.",
+            answer: "An index is a separate data structure.",
+            similarity: 0.96
+        }],
+        async () => {
+            calls++;
+            return { valid: false };
+        },
+        0.65
+    );
+
+    assert.equal(result.cacheHit, false);
+    assert.equal(calls, 1);
+});
+
+test("Moderate similarity uses answer-aware validation", async () => {
+    let calls = 0;
+
+    const result = await selectVerifiedCandidate(
+        "Explain the concept of dynamic programming.",
+        [{
+            question: "What is dynamic programming in computer science?",
+            answer: "Dynamic programming solves overlapping subproblems.",
+            similarity: 0.667416
+        }],
+        async () => {
+            calls++;
+            return {
+                valid: true,
+                reason: "Cached answer is sufficient"
+            };
+        },
+        0.65
+    );
+
+    assert.equal(result.cacheHit, true);
+    assert.equal(result.validationTier, "SEMANTIC_VALIDATION");
+    assert.equal(calls, 1);
+});
+
+test("High-similarity conflict is rejected without Groq", async () => {
+    let calls = 0;
+
+    const result = await selectVerifiedCandidate(
+        "Explain DFS",
+        [{
+            question: "Explain BFS",
+            answer: "BFS explores nodes level by level.",
+            similarity: 0.98
+        }],
+        async () => {
+            calls++;
+            return { valid: true };
+        },
+        0.65
+    );
+
+    assert.equal(result.cacheHit, false);
+    assert.equal(calls, 0);
+});
