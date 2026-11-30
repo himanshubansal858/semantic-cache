@@ -17,7 +17,7 @@ import {
   CartesianGrid
 } from "recharts";
 import { useEffect, useState } from "react";
-import { fetchAnalytics } from "./services/analyticsService";
+import { fetchAnalytics, getCachedAnalytics } from "./services/analyticsService";
 
 
 function MetricCard({ title, value, icon: Icon, subtitle }) {
@@ -40,7 +40,7 @@ function MetricCard({ title, value, icon: Icon, subtitle }) {
 }
 
 function App() {
-  const [metrics, setMetrics] = useState(null);
+  const [metrics, setMetrics] = useState(getCachedAnalytics);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -78,7 +78,7 @@ function App() {
       controller.abort();
     };
   }, []);
-  if (loading) {
+  if (loading && !metrics) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#f7f5f0] text-[#252d3a]">
         Loading analytics...
@@ -139,9 +139,17 @@ function App() {
                   }`}
               />
 
-              {error ? "Analytics API unavailable" : "Analytics API connected"}
+              {error
+                ? "Analytics API unavailable"
+                : loading
+                  ? "Connecting to analytics API..."
+                  : "Analytics API connected"}
             </span>
-
+            {loading && metrics && (
+              <span className="text-xs text-[#858992]">
+                Showing saved metrics while checking for updates...
+              </span>
+            )}
             {lastUpdated && (
               <span className="text-xs text-[#858992]">
                 Last updated: {lastUpdated.toLocaleTimeString()}
